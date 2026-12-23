@@ -242,6 +242,8 @@ tasks:
     commands:
       - func: "generate static code analysis"
         vars:
+          semgrep_config: "p/java"
+          semgrep_exclude: "demo"
           put_to_bucket: "evg-bucket-mongo-jdbc-driver"
 
   - name: sbom
