@@ -24,7 +24,6 @@ import com.google.common.base.Preconditions;
 import com.mongodb.AuthenticationMechanism;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCredential;
-import com.mongodb.MongoCredential.OidcCallback;
 import com.mongodb.MongoDriverInformation;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -36,7 +35,16 @@ import com.mongodb.jdbc.logging.MongoSimpleFormatter;
 import com.mongodb.jdbc.mongosql.MongoSQLException;
 import com.mongodb.jdbc.mongosql.MongoSQLTranslate;
 import com.mongodb.jdbc.oidc.JdbcOidcCallback;
+import com.mongodb.jdbc.oidc.OidcAuthFlow;
+import com.mongodb.jdbc.sqlinterface.exception.SQLInterfaceStatusDisabledException;
+import com.mongodb.jdbc.sqlinterface.exception.SQLInterfaceStatusException;
+import com.mongodb.jdbc.sqlinterface.exception.SQLInterfaceStatusInvalidException;
+import com.mongodb.jdbc.sqlinterface.exception.SQLInterfaceStatusUnavailableException;
+import com.mongodb.jdbc.sqlinterface.status.AtlasClusterNameProvider;
+import com.mongodb.jdbc.sqlinterface.status.AtlasMarkerProvider;
+import com.mongodb.jdbc.sqlinterface.status.MarkerEnforcer;
 import com.mongodb.jdbc.utils.X509Authentication;
+import com.nimbusds.jwt.SignedJWT;
 import java.io.File;
 import java.io.IOException;
 import java.sql.*;
@@ -56,6 +64,10 @@ import org.bson.UuidRepresentation;
 public class MongoConnection implements Connection {
     private MongoClientSettings mongoClientSettings;
     protected MongoClient mongoClient;
+    // True when this connection created mongoClient, so close() closes it.
+    private final boolean ownsMongoClient;
+    // Set when the connection uses the OIDC human flow.
+    private JdbcOidcCallback oidcCallback;
     protected String currentDB;
     protected String url;
     protected String user;
@@ -108,6 +120,7 @@ public class MongoConnection implements Connection {
             MongoConnectionProperties connectionProperties,
             char[] x509Passphrase)
             throws Exception {
+        this.ownsMongoClient = mongoClient == null;
         this.connectionId = connectionCounter.incrementAndGet();
         initConnectionLogger(
                 connectionId,
@@ -201,7 +214,10 @@ public class MongoConnection implements Connection {
                     boolean isK8s = K8S_ENVIRONMENT.equalsIgnoreCase(environment);
                     if (!isK8s && (environment == null && tokenResource == null)) {
                         // No machine flow properties, specify human flow OIDC Callback
-                        OidcCallback oidcCallback = new JdbcOidcCallback(this.logger);
+                        oidcCallback =
+                                new JdbcOidcCallback(
+                                        new OidcAuthFlow(this.logger),
+                                        connectionProperties.getConnectionString().getHosts());
                         credential =
                                 MongoCredential.createOidcCredential(
                                                 connectionProperties
@@ -294,6 +310,12 @@ public class MongoConnection implements Connection {
 
     protected MongoClient getMongoClient() {
         return mongoClient;
+    }
+
+    void forgetOidcLogin() {
+        if (oidcCallback != null) {
+            oidcCallback.forgetLogin();
+        }
     }
 
     @DisableAutoLogging
@@ -452,22 +474,27 @@ public class MongoConnection implements Connection {
             return;
         }
 
-        // Decrement fileHandlerCount and delete entry
-        // if no more connections are using it.
-        synchronized (this) {
-            if ((null != handlerCount) && handlerCount.containsKey(logDirPath)) {
-                handlerCount.put(logDirPath, handlerCount.get(logDirPath) - 1);
-                if (handlerCount.get(logDirPath) == 0) {
-                    // Remove the FileHandler and remove this entry too
-                    if (null != fileHandlers) {
-                        fileHandlers.remove(logDirPath);
+        try {
+            // Decrement fileHandlerCount and delete entry
+            // if no more connections are using it.
+            synchronized (this) {
+                if ((null != handlerCount) && handlerCount.containsKey(logDirPath)) {
+                    handlerCount.put(logDirPath, handlerCount.get(logDirPath) - 1);
+                    if (handlerCount.get(logDirPath) == 0) {
+                        // Remove the FileHandler and remove this entry too
+                        if (null != fileHandlers) {
+                            fileHandlers.remove(logDirPath);
+                        }
+                        handlerCount.remove(logDirPath);
                     }
-                    handlerCount.remove(logDirPath);
                 }
             }
+        } finally {
+            isClosed = true;
+            if (ownsMongoClient) {
+                mongoClient.close();
+            }
         }
-
-        isClosed = true;
     }
 
     @Override
@@ -720,6 +747,14 @@ public class MongoConnection implements Connection {
                                         + mongosqlTranslateVersion);
                     }
                     appName = appName + "|libmongosqltranslate+" + mongosqlTranslateVersion;
+
+                    // Enterprise connections need an entitlement marker on Atlas, so we enforce that we have one if needed
+                    try {
+                        validateEntitlement(mongoClient);
+                    } catch (Exception e) {
+                        throw new SQLException(e.getMessage(), e);
+                    }
+
                     break;
                 case UnknownTarget:
                     // Target could not be determined.
@@ -738,6 +773,43 @@ public class MongoConnection implements Connection {
                 throw new SQLException("Connection error");
             }
             return null;
+        }
+
+        /**
+         * Validate that the current connection has the correct entitlements for running SQL
+         * inference
+         *
+         * @param client The existing connection
+         * @throws SQLInterfaceStatusInvalidException if validation fails in processing the marker
+         * @throws SQLInterfaceStatusException if the validation fails in an unexpected way
+         * @throws SQLInterfaceStatusUnavailableException if the validation fails to fetch the
+         *     marker
+         * @throws SQLInterfaceStatusDisabledException if the marker is disabled
+         */
+        void validateEntitlement(MongoClient client)
+                throws SQLInterfaceStatusInvalidException, SQLInterfaceStatusException,
+                        SQLInterfaceStatusUnavailableException,
+                        SQLInterfaceStatusDisabledException {
+            // Quickly check that the URI would even possibly match an atlas cluster before making network requests.
+            // Atlas clusters live on `.mongodb.net` in commercial Atlas and on `.mongodbgov.net` in Atlas for Government.
+            if (!url.contains(".mongodb.net") && !url.contains(".mongodbgov.net")) {
+                logger.log(
+                        Level.INFO,
+                        "Enterprise MongoDB instance's URI is not an Atlas instance. Skipping entitlement check");
+                return;
+            }
+
+            // Get the name of the cluster for this connection. If there is no name, then we aren't in an atlas cluster
+            String cluster = AtlasClusterNameProvider.getClusterName(client).orElse(null);
+            if (cluster == null) {
+                logger.log(
+                        Level.INFO,
+                        "Enterprise MongoDB instance's cluster name is not an Atlas instance. Skipping entitlement check");
+                return;
+            }
+
+            SignedJWT marker = AtlasMarkerProvider.getMarker(logger, client);
+            MarkerEnforcer.validate(logger, marker, cluster);
         }
     }
 

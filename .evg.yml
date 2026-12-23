@@ -70,6 +70,7 @@ buildvariants:
     tasks:
       - name: semgrep
       - name: sbom
+      - name: augment-sbom
       - name: ssdlc-artifacts-snapshot
 
   - name: ubuntu2204-64-jdk-8
@@ -135,7 +136,7 @@ tasks:
     commands:
       - func: "prepare resources"
       - func: "update orchestrator mongod port"
-      - func: "bootstrap mongo-orchestration"
+      - func: "start mongodb"
       - func: "generate sql-engines github token"
       - func: "run adf integration test"
 
@@ -163,7 +164,7 @@ tasks:
       - func: "fetch jdbc shadow jar"
       - func: "prepare resources"
       - func: "update orchestrator mongod port"
-      - func: "bootstrap mongo-orchestration"
+      - func: "start mongodb"
       - func: "generate sql-engines github token"
       - func: "run smoke test"
 
@@ -192,6 +193,8 @@ tasks:
       - name: "build"
         variant: "release"
       - name: "test-smoke"
+        variant: "release"
+      - name: "make-docs"
         variant: "release"
     commands:
       - *assume_role_cmd
@@ -254,15 +257,24 @@ tasks:
           sbom_in_path: ${SBOM_LITE}
           sbom_out_path: ${SSDLC_DIR}/${AUGMENTED_SBOM_FILENAME}
 
+  - name: augment-sbom
+    patchable: false
+    depends_on:
+      - name: sbom
+        variant: code-quality-and-correctness
+    commands:
+      - func: "augment sbom"
 
   - name: ssdlc-artifacts-release
     run_on: ubuntu2204-small
     git_tag_only: true
     depends_on:
-      - name: "publish-maven"
-        variant: "release"
+      - name: augment-sbom
+        variant: code-quality-and-correctness
       - name: semgrep
         variant: code-quality-and-correctness
+      - name: "publish-maven"
+        variant: "release"
     exec_timeout_secs: 300 # 5m
     commands:
       - func: "publish augmented SBOM"
@@ -291,7 +303,7 @@ tasks:
     run_on: ubuntu2204-small
     allow_for_git_tag: false
     depends_on:
-      - name: sbom
+      - name: augment-sbom
         variant: code-quality-and-correctness
       - name: semgrep
         variant: code-quality-and-correctness
@@ -535,13 +547,13 @@ functions:
           exit 1
         fi
         
-        # Test loading library from path specified in ENV variable
+        # Test loading library from path specified in ENV variable fails
         TEST_DIR="$PWD/src/test/resources/MongoSqlLibraryTest"
         TEST_LIB_PATH="$TEST_DIR/libmongosqltranslate.so"
         mkdir -p "$TEST_DIR"
         cp $MONGOSQL_LIB_PATH $TEST_LIB_PATH
         MONGOSQL_TRANSLATE_PATH="$TEST_LIB_PATH" \
-            ./gradlew $IS_RELEASE_PROP runMongoSQLTranslateLibTest -PtestMethod=testLibraryLoadingWithEnvironmentVariable
+            ./gradlew $IS_RELEASE_PROP runMongoSQLTranslateLibTest -PtestMethod=testItWillNotLoadMongoSqlTranslateFromEnvironmentVariablePath
 
         # Move library file to where MongoDriver class is located
         mkdir -p build/classes/java/
@@ -549,10 +561,6 @@ functions:
 
         # Test loading library from same directory as where the JDBC driver is located
         ./gradlew $IS_RELEASE_PROP runMongoSQLTranslateLibTest -PtestMethod=testLibraryLoadingFromDriverPath
-
-        # Test loading library from an invalid path specified in ENV variable
-        MONGOSQL_TRANSLATE_PATH="$PWD/src/test/resources/MongoSqlLibraryTest/thisIsNotCorrect" \
-            ./gradlew runMongoSQLTranslateLibTest -PtestMethod=testLibraryLoadingWithInvalidEnvironmentVariableFallback
 
   "generate github token":
     command: github.generate_token
@@ -948,6 +956,7 @@ functions:
           DRIVERS_TOOLS: "$DRIVERS_TOOLS"
           MONGO_ORCHESTRATION_HOME: "$MONGO_ORCHESTRATION_HOME"
           MONGODB_BINARIES: "$MONGODB_BINARIES"
+          USE_MONGODB_RUNNER: "true"
           script_dir: "$COMMON_TEST_INFRA_DIR/evergreen/scripts"
           working_dir: "$working_dir"
           release_version: "$release_version"
@@ -974,6 +983,9 @@ functions:
             export ADF_TEST_HOST=${adf_test_host}
             export ADF_TEST_AUTH_DB=${adf_test_auth_db}
             export SRV_TEST_HOST=${srv_test_host}
+            export SRV_TEST_INFINITE_HOST=${srv_test_infinite_host}
+            export SRV_TEST_INFINITE_USER=${srv_test_user}
+            export SRV_TEST_INFINITE_PWD=${srv_test_pwd}
             export SRV_TEST_USER=${srv_test_user_dc}
             export SRV_TEST_PWD=${srv_test_pwd_dc}
             export SRV_TEST_AUTH_DB=${srv_test_auth_db}

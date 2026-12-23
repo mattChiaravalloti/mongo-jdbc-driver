@@ -99,6 +99,23 @@ allprojects {
         mavenCentral()
     }
 
+    configurations.all { config ->
+        resolutionStrategy.componentSelection {
+            all { ComponentSelection selection ->
+                def candidate = selection.candidate
+                def isDynamic = config.allDependencies.any {
+                    it instanceof ExternalDependency &&
+                    it.group == candidate.group &&
+                    it.name == candidate.module &&
+                    it.version?.contains('+')
+                }
+                if (isDynamic && !(candidate.version ==~ /(?i)[0-9]+(\.[0-9]+)*([-.]?(final|ga|release))?/)) {
+                    selection.reject("Rejecting non-release version: ${candidate.version}")
+                }
+            }
+        }
+    }
+
     configurations {
         ajc
         aspects
@@ -184,11 +201,10 @@ shadowJar {
     archiveClassifier = 'all'
     relocate 'com.google', 'shadow.com.google'
     relocate 'com.nimbusds', 'shadow.com.nimbusds'
+    relocate 'com.samskivert', 'shadow.com.samskivert'
     relocate 'net.jcip', 'shadow.net.jcip'
-    relocate 'ognl', 'shadow.ognl'
     relocate('org', 'shadow.org') {
         exclude 'org.ow2.asm:.*'
-        exclude 'org.javassist:.*'
     }
 
     // Exclude Java 21 compiled classes and multi-release JAR versions
@@ -198,7 +214,6 @@ shadowJar {
     // Exclude specific dependencies that contain Java 21 bytecode
     dependencies {
         exclude(dependency('org.ow2.asm:.*'))
-        exclude(dependency('org.javassist:.*'))
     }
 
     // Configure ASM to skip problematic class files
@@ -274,8 +289,12 @@ dependencies {
     api "org.mongodb:mongodb-driver-sync:$mongodbDriverVersion"
     integrationTestImplementation "org.junit.jupiter:junit-jupiter:$junitJupiterVersion"
     integrationTestImplementation group: 'org.junit.jupiter', name: 'junit-jupiter-api', version: junitJupiterVersion
-    implementation group: 'org.thymeleaf', name: 'thymeleaf', version: thymeLeafVersion
+    implementation group: 'com.samskivert', name: 'jmustache', version: jmustacheVersion
     implementation group: 'com.nimbusds', name: 'oauth2-oidc-sdk', version: oauth2OIDCVersion
+
+    // Ed25519 signature support in nimbus-jose-jwt
+    implementation group: 'com.nimbusds', name: 'nimbus-jose-jwt', version: nimbusJoseJwtVersion
+    testImplementation group: 'com.google.crypto.tink', name: 'tink', version: googleTinkVersion
 }
 
 def getReleaseVersion() {
