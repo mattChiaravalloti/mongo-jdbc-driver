@@ -285,7 +285,10 @@ tasks:
           put_to_bucket: "evg-bucket-mongo-jdbc-driver"
           published_sbom_path: ${working_dir}/${SBOM_FILENAME}
           published_sarif_path: ${working_dir}/${STATIC_CODE_ANALYSIS_NAME}
-          compliance_report_template_path: ${PROJECT_DIRECTORY}/resources/release/mongo_jdbc_compliance_report_template.md
+          compliance_report_template_path: ${COMMON_TEST_INFRA_DIR}/evergreen/resources/compliance_report_template.md
+          product_name: "Mongo JDBC Driver"
+          readme_branch: "master"
+          signing_section_bookmark: "verify-integrity-of-mongodb-jdbc-driver-packages"
       - func: "publish compliance report"
         vars:
           get_from_bucket: "evg-bucket-mongo-jdbc-driver"
@@ -317,7 +320,10 @@ tasks:
           put_to_bucket: "evg-bucket-mongo-jdbc-driver"
           published_sbom_path: ${working_dir}/${SBOM_FILENAME}
           published_sarif_path: ${working_dir}/${STATIC_CODE_ANALYSIS_NAME}
-          compliance_report_template_path: ${PROJECT_DIRECTORY}/resources/release/mongo_jdbc_compliance_report_template.md
+          compliance_report_template_path: ${COMMON_TEST_INFRA_DIR}/evergreen/resources/compliance_report_template.md
+          product_name: "Mongo JDBC Driver"
+          readme_branch: "master"
+          signing_section_bookmark: "verify-integrity-of-mongodb-jdbc-driver-packages"
       - func: "publish compliance report"
         vars:
           get_from_bucket: "evg-bucket-mongo-jdbc-driver"
