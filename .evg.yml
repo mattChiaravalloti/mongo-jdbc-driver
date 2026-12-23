@@ -250,7 +250,9 @@ tasks:
     commands:
       - func: "generate sbom"
       - func: "upload sbom"
-      - func: "scan sbom for jdbc"
+      - func: "scan SBOM"
+        vars:
+          sbom_path: ${SBOM_LITE}
       - func: "write aws credentials to file for silkbomb"
       - func: "augment SBOM"
         vars:
@@ -411,29 +413,6 @@ functions:
         remote_file: artifacts/${version_id}/ssdlc/
         content_type: application/json
         permissions: public-read
-
-  "scan sbom for jdbc":
-    command: shell.exec
-    type: test
-    params:
-      shell: bash
-      working_dir: mongo-jdbc-driver
-      include_expansions_in_env:
-        - SBOM_DIR
-        - SBOM_LITE
-      script: |
-        ${PREPARE_SHELL}
-        set -o errexit
-
-        # Install Grype
-        echo "-- Downloading Grype --"
-        curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b $SBOM_DIR
-        echo "------------------------------------"
-
-        echo "-- Scanning dependency for vulnerabilities --"
-        ./$SBOM_DIR/grype sbom:$SBOM_LITE --fail-on low
-        echo "---------------------------------------------"
-        echo "<<<< Done scanning SBOM"
 
   "build jdbc driver":
     command: shell.exec
