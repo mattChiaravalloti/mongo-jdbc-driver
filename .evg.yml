@@ -70,7 +70,6 @@ buildvariants:
     tasks:
       - name: semgrep
       - name: sbom
-      - name: augment-sbom
       - name: ssdlc-artifacts-snapshot
 
   - name: ubuntu2204-64-jdk-8
@@ -257,19 +256,11 @@ tasks:
           sbom_in_path: ${SBOM_LITE}
           sbom_out_path: ${SSDLC_DIR}/${AUGMENTED_SBOM_FILENAME}
 
-  - name: augment-sbom
-    patchable: false
-    depends_on:
-      - name: sbom
-        variant: code-quality-and-correctness
-    commands:
-      - func: "augment sbom"
-
   - name: ssdlc-artifacts-release
     run_on: ubuntu2204-small
     git_tag_only: true
     depends_on:
-      - name: augment-sbom
+      - name: sbom
         variant: code-quality-and-correctness
       - name: semgrep
         variant: code-quality-and-correctness
@@ -303,7 +294,7 @@ tasks:
     run_on: ubuntu2204-small
     allow_for_git_tag: false
     depends_on:
-      - name: augment-sbom
+      - name: sbom
         variant: code-quality-and-correctness
       - name: semgrep
         variant: code-quality-and-correctness
